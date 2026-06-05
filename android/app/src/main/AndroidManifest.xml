@@ -35,8 +35,20 @@
     <!-- Bypass DND / notification policy -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
+    <!--
+        Exact alarm permissions — required for the OS to treat this app like a
+        clock / alarm application, which grants it elevated scheduling priority
+        and prevents Doze mode from deferring wakeups.
+
+        USE_EXACT_ALARM  : API 33+ (Android 13+). Granted automatically — no user dialog needed.
+        SCHEDULE_EXACT_ALARM: API 31–32. Granted by default but user can revoke in Settings.
+    -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+
     <application
-        android:label="alert_me_simple"
+        android:label="Alert Me"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
 
@@ -48,7 +60,14 @@
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true">
+            <!--
+                showWhenLocked + turnScreenOn: required for full-screen intents to actually
+                display over the keyguard on Android 8.1+ (API 27+). Without these flags
+                the notification arrives but the screen never lights up and no UI is shown.
+            -->
             <meta-data
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"

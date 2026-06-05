@@ -3,6 +3,7 @@ package com.surajairi.alert_me_simple.alarm
 import android.app.*
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -90,8 +91,12 @@ class AlarmForegroundService : Service() {
                     .putFloat(PREF_VOLUME, volume)
                     .apply()
 
-                startForeground(NOTIF_ID, buildNotification(message, incident, mode))
+                // CRITICAL FIX: Acquire wake lock BEFORE startForeground().
+                // Without this, the CPU can suspend in the window between the receiver
+                // handing off control and the service actually calling startForeground(),
+                // causing the service to be silently dropped by Android.
                 acquireWakeLock()
+                startForegroundCompat(NOTIF_ID, buildNotification(message, incident, mode))
                 play(volume, mode)
             }
 
@@ -120,8 +125,9 @@ class AlarmForegroundService : Service() {
                     val incident = prefs.getString(PREF_INCIDENT, "") ?: ""
                     val volume   = prefs.getFloat(PREF_VOLUME, 1.0f)
                     Log.d(TAG, "Resuming alarm after OS restart: mode=$mode")
-                    startForeground(NOTIF_ID, buildNotification(message, incident, mode))
+                    // Same fix: wake lock before startForeground on START_STICKY restart
                     acquireWakeLock()
+                    startForegroundCompat(NOTIF_ID, buildNotification(message, incident, mode))
                     play(volume, mode)
                 } else {
                     stopSelf()
@@ -157,6 +163,11 @@ class AlarmForegroundService : Service() {
             val isForceRing = (mode == MODE_FORCE_RING)
 
             mediaPlayer = MediaPlayer().apply {
+                // CRITICAL FIX: Tell MediaPlayer to hold its own PARTIAL_WAKE_LOCK.
+                // This keeps the CPU alive for the entire duration of audio playback,
+                // even if our service's explicit wake lock were to expire early.
+                // Without this, the CPU can suspend mid-playback on some devices.
+                setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setDataSource(applicationContext, alarmUri)
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -219,8 +230,31 @@ class AlarmForegroundService : Service() {
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
-            acquire(10 * 60 * 1000L)  // 10-minute safety cap
+            // 30-minute cap — FORCE_RING alerts may legitimately run for a long time.
+            // MediaPlayer.setWakeMode() provides an additional safety net for audio.
+            acquire(30 * 60 * 1000L)
         }
+        Log.d(TAG, "WakeLock acquired")
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // startForeground compat — uses typed foreground service on API 29+.
+    // Android 14 requires the service type to be declared when starting a
+    // foreground service from the background (e.g. from a BroadcastReceiver).
+    // Without this, the OS may kill the service start silently on API 34+.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private fun startForegroundCompat(id: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                id,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(id, notification)
+        }
+        Log.d(TAG, "startForeground called (API ${Build.VERSION.SDK_INT})")
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -259,6 +293,10 @@ class AlarmForegroundService : Service() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(subtitle))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
+            // VISIBILITY_PUBLIC: show full notification content on the lock screen.
+            // Without this, Android shows a redacted "Contents hidden" placeholder
+            // and the full-screen intent may not trigger on a locked device.
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setFullScreenIntent(openAppPi, true)
             .addAction(0, "✅ Acknowledge", ackPi)
             .setOngoing(true)

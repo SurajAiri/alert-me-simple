@@ -2,7 +2,8 @@ package com.surajairi.alert_me_simple
 
 import android.content.Context
 import android.content.Intent
-import android.os.Parcel
+import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.RemoteMessage
@@ -51,47 +52,81 @@ class AlertFcmReceiver : FlutterFirebaseMessagingReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Log.d(TAG, "FCM broadcast received")
 
-        // Decode the RemoteMessage from the intent extras the same way the plugin does
-        val extras = intent.extras
-        if (extras != null) {
-            try {
-                val remoteMessage = RemoteMessage(extras)
-                val data   = remoteMessage.data
-                val action = data["action"]
+        // ─── RELAY WAKE LOCK ──────────────────────────────────────────────────────
+        // FCM uses a high-priority message to wake the device from Doze, but the
+        // CPU wakefulness window is very short — just long enough for the system to
+        // dispatch this BroadcastReceiver.  Without holding a wake lock HERE, the CPU
+        // can go back to sleep before startForegroundService() dispatches the intent
+        // to AlarmForegroundService, silently dropping the service start.
+        //
+        // Pattern: receiver acquires a short-lived "relay" lock → passes control to
+        // the service → service acquires its own long-lived lock → relay lock released.
+        //
+        // 30 seconds is deliberately generous: if the service hasn't started within
+        // 30 s something is seriously wrong and we should not drain the battery.
+        // ─────────────────────────────────────────────────────────────────────────
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val relayWakeLock = pm.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "AlertMe::ReceiverRelayWakeLock"
+        ).apply { acquire(30_000L) }  // 30-second relay cap
 
-                Log.d(TAG, "action=$action priority=${remoteMessage.originalPriority} data=$data")
+        // goAsync() extends the BroadcastReceiver execution window beyond the default
+        // 10-second ANR threshold.  The PendingResult MUST be finished before returning
+        // from the thread that called goAsync().  We finish it synchronously after our
+        // work is done because all operations here are non-blocking Intent dispatches.
+        val pendingResult = goAsync()
 
-                when (action) {
-                    "RING", "FORCE_RING_START" -> {
-                        val mode = if (action == "RING")
-                            AlarmForegroundService.MODE_RING
-                        else
-                            AlarmForegroundService.MODE_FORCE_RING
+        try {
+            // Decode the RemoteMessage from the intent extras the same way the plugin does
+            val extras = intent.extras
+            if (extras != null) {
+                try {
+                    val remoteMessage = RemoteMessage(extras)
+                    val data   = remoteMessage.data
+                    val action = data["action"]
 
-                        val message  = data["message"]
-                            ?: remoteMessage.notification?.body
-                            ?: "Critical Alert"
-                        val incident = data["incident_id"] ?: ""
+                    Log.d(TAG, "action=$action priority=${remoteMessage.originalPriority} data=$data")
 
-                        Log.d(TAG, "Starting AlarmForegroundService: mode=$mode")
-                        startAlarmService(context, mode, message, incident)
+                    when (action) {
+                        "RING", "FORCE_RING_START" -> {
+                            val mode = if (action == "RING")
+                                AlarmForegroundService.MODE_RING
+                            else
+                                AlarmForegroundService.MODE_FORCE_RING
+
+                            val message  = data["message"]
+                                ?: remoteMessage.notification?.body
+                                ?: "Critical Alert"
+                            val incident = data["incident_id"] ?: ""
+
+                            Log.d(TAG, "Starting AlarmForegroundService: mode=$mode")
+                            startAlarmService(context, mode, message, incident)
+                        }
+
+                        "FORCE_RING_END", "STOP_ALARM" -> {
+                            Log.d(TAG, "Stopping AlarmForegroundService")
+                            stopAlarmService(context)
+                        }
+
+                        else -> Log.d(TAG, "No alarm action for: $action")
                     }
-
-                    "FORCE_RING_END", "STOP_ALARM" -> {
-                        Log.d(TAG, "Stopping AlarmForegroundService")
-                        stopAlarmService(context)
-                    }
-
-                    else -> Log.d(TAG, "No alarm action for: $action")
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error parsing RemoteMessage: ${e.message}", e)
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error parsing RemoteMessage: ${e.message}", e)
             }
-        }
 
-        // Always call super so Flutter plugin still handles the Dart background handler
-        // (onBackgroundMessage in Dart) for non-alarm messages and token refresh
-        super.onReceive(context, intent)
+            // Always call super so Flutter plugin still handles the Dart background handler
+            // (onBackgroundMessage in Dart) for non-alarm messages and token refresh
+            super.onReceive(context, intent)
+        } finally {
+            // Signal the BroadcastReceiver that async work is done.
+            pendingResult.finish()
+            // Release the relay wake lock — AlarmForegroundService.acquireWakeLock()
+            // was called before startForeground(), so the CPU will remain awake.
+            if (relayWakeLock.isHeld) relayWakeLock.release()
+            Log.d(TAG, "Relay wake lock released")
+        }
     }
 
     private fun startAlarmService(
