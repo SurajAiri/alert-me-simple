@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 
-/// The three alert modes that map to the Python backend enum:
+/// The three alert modes that map to the backend enum:
 ///
 /// ```
 /// NONE            → show notification only, no audio
@@ -26,28 +26,23 @@ extension AlertModeX on AlertMode {
 
 /// Dart wrapper around the native [AlarmForegroundService] via MethodChannel.
 ///
-/// Usage:
-/// ```dart
-/// final player = AlarmAudioPlayer();
-/// await player.play(
-///   mode: AlertMode.forceRing,
-///   message: 'Prod DB is down',
-///   incidentId: 'inc-001',
-/// );
-/// // ... later, when user acknowledges:
-/// await player.stop();
-/// ```
+/// ──────────────────────────────────────────────────────────────────────────
+/// FCM message format the backend MUST use for background/killed alarms:
+///
+/// {
+///   "android": { "priority": "high" },   ← REQUIRED — wakes device from Doze
+///   "data": {
+///     "action":      "RING|FORCE_RING_START|FORCE_RING_END|NONE",
+///     "message":     "Prod DB is down",
+///     "incident_id": "inc-001"
+///   }
+///   // NO "notification" field — pure data message ensures onReceive() fires
+/// }
+/// ──────────────────────────────────────────────────────────────────────────
 class AlarmAudioPlayer {
   static const _channel = MethodChannel('com.surajairi/alarm_player');
 
   /// Starts the alarm foreground service.
-  ///
-  /// [mode] controls the alert behaviour:
-  ///   - [AlertMode.ring] → plays 3× then auto-stops
-  ///   - [AlertMode.forceRing] → loops until [stop] is called
-  ///
-  /// [message] is shown in the persistent notification.
-  /// [incidentId] is forwarded to the Acknowledge action for backend tracking.
   Future<void> play({
     AlertMode mode = AlertMode.forceRing,
     double volume = 1.0,
@@ -69,7 +64,21 @@ class AlarmAudioPlayer {
 
   /// Adjusts the alarm volume without restarting it (0.0 – 1.0).
   Future<void> setVolume(double volume) async {
-    assert(volume >= 0.0 && volume <= 1.0, 'Volume must be between 0.0 and 1.0');
+    assert(volume >= 0.0 && volume <= 1.0);
     await _channel.invokeMethod<void>('setVolume', {'volume': volume});
+  }
+
+  /// Opens the system "Ignore battery optimizations?" dialog if not yet exempted.
+  ///
+  /// **Call this once when the app is set up.** Without battery optimization
+  /// exemption, Samsung / Xiaomi / OPPO devices will kill the background alarm
+  /// process and the alarm won't ring when the app is closed.
+  Future<void> requestBatteryOptimization() async {
+    await _channel.invokeMethod<void>('requestBatteryOptimization');
+  }
+
+  /// Returns true if the app is already battery-optimization-exempted.
+  Future<bool> isBatteryOptimizationExempted() async {
+    return await _channel.invokeMethod<bool>('isBatteryOptimizationExempted') ?? false;
   }
 }

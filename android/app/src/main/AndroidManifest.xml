@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools">
 
     <!-- ─── Permissions ──────────────────────────────────────────────────── -->
 
@@ -18,13 +19,17 @@
     <!-- Keep CPU alive while alarm service is playing -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- Let user exempt app from battery optimisation (ask at runtime) -->
+    <!--
+        Battery optimisation exemption (ask at runtime).
+        CRITICAL for Samsung / Xiaomi / OPPO devices which kill background
+        processes aggressively — the user MUST approve this prompt.
+    -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Receive FCM on boot / after update -->
+    <!-- Receive FCM on boot / after app update -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- Internet for FCM token registration and backend calls -->
+    <!-- Internet for FCM token registration -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Bypass DND / notification policy -->
@@ -73,14 +78,13 @@
             </intent-filter>
         </receiver>
 
-        <!-- ─── Services ──────────────────────────────────────────────── -->
+        <!-- ─── Alarm foreground service ──────────────────────────────── -->
 
         <!--
             AlarmForegroundService:
-            • foregroundServiceType="mediaPlayback" lets the service survive
-              while audio is playing even when the app is in the background.
-            • stopWithTask="false" means it survives the user swiping the app
-              out of recents (required for FORCE_RING until acknowledged).
+            • foregroundServiceType="mediaPlayback" keeps audio alive in background.
+            • stopWithTask="false" survives the user swiping app from recents — the
+              alarm keeps ringing until the developer taps "Acknowledge".
         -->
         <service
             android:name=".alarm.AlarmForegroundService"
@@ -88,25 +92,40 @@
             android:exported="false"
             android:stopWithTask="false" />
 
+        <!-- ─── FCM Receiver (replaces the firebase_messaging plugin's receiver) ─── -->
+
         <!--
-            MyFirebaseMessagingService:
-            Handles FCM data messages in ALL states (foreground, background, killed).
-            This is what triggers the alarm even when the Flutter Dart VM is not running.
+            AlertFcmReceiver extends FlutterFirebaseMessagingReceiver.
+            This is the ACTUAL hook point where FCM data messages arrive in ALL
+            app states (foreground / background / killed).
+
+            We replace the plugin's receiver with ours so we can:
+              1. Start AlarmForegroundService immediately (native, no Dart cold-start lag)
+              2. Still call super.onReceive() so Flutter's Dart onBackgroundMessage fires
+
+            tools:node="replace" merges our declaration OVER the plugin's, so
+            only one receiver is registered for this intent filter.
         -->
-        <service
-            android:name=".MyFirebaseMessagingService"
-            android:exported="false">
+        <receiver
+            android:name=".AlertFcmReceiver"
+            android:exported="true"
+            android:permission="com.google.android.c2dm.permission.SEND"
+            tools:node="replace">
             <intent-filter>
-                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+                <action android:name="com.google.android.c2dm.intent.RECEIVE" />
             </intent-filter>
-        </service>
-
-        <!-- ─── Receivers ─────────────────────────────────────────────── -->
+        </receiver>
 
         <!--
-            AlarmActionReceiver:
-            Receives the "Acknowledge" broadcast from the persistent notification
-            action button and stops the AlarmForegroundService.
+            Keep the firebase_messaging plugin's FCM *service* for MESSAGING_EVENT
+            (used for FCM token refresh callbacks). We do NOT remove this.
+        -->
+
+        <!-- ─── Acknowledge receiver ──────────────────────────────────── -->
+
+        <!--
+            AlarmActionReceiver handles the "Acknowledge" button on the persistent
+            notification which stops the AlarmForegroundService.
         -->
         <receiver
             android:name=".alarm.AlarmActionReceiver"

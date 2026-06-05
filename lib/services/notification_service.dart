@@ -219,6 +219,11 @@ class NotificationService {
     await service.setupFlutterNotifications();
     await service._setupMessageHandlers();
 
+    // Request battery optimization exemption — CRITICAL for Samsung/Xiaomi/OPPO.
+    // Without this, the OS kills background processes and the alarm won't fire
+    // when the app is closed. This shows a one-time system dialog.
+    await AlarmAudioPlayer().requestBatteryOptimization();
+
     final token = await service._messaging.getToken();
     debugPrint('FCM token: $token');
     return service;
