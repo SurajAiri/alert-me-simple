@@ -2,15 +2,30 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-// import 'package:open_alert_app/services/alarm_service.dart';
 
+import 'alarm_audio_player.dart';
+
+// ─── Background handler (top-level function, required by firebase_messaging) ───
+//
+// IMPORTANT: When a FCM push arrives and the app is killed/background, the
+// native MyFirebaseMessagingService.kt already starts the AlarmForegroundService
+// directly on the native side. This handler is called by Flutter in a separate
+// headless isolate and should NOT also start the alarm (double-trigger).
+//
+// Its only job is to initialise Flutter plugins so that flutter_local_notifications
+// can show a standard notification for NONE-mode pushes.
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
   await NotificationService.instance.setupFlutterNotifications();
-  NotificationService.instance.notificationActionHandler(message);
-  // await NotificationService.instance.showNotification(message);
+
+  // For NONE-mode, show a standard notification via flutter_local_notifications.
+  // For RING / FORCE_RING, the native side already triggered the alarm service.
+  final action = message.data['action'];
+  if (action == null || action == 'NONE') {
+    await NotificationService.instance.showNotification(message);
+  }
 }
 
 class NotificationService {
@@ -22,6 +37,8 @@ class NotificationService {
   final _localNotifications = FlutterLocalNotificationsPlugin();
   bool _isFlutterLocalNotificationsInitialized = false;
 
+  // ─── Permissions ──────────────────────────────────────────────────────────
+
   Future<void> _requestPermission() async {
     final settings = await _messaging.requestPermission(
       alert: true,
@@ -32,49 +49,46 @@ class NotificationService {
       carPlay: false,
       criticalAlert: true,
     );
-    print('Permission status: ${settings.authorizationStatus}');
+    debugPrint('FCM permission status: ${settings.authorizationStatus}');
 
     final androidImplementation = _localNotifications
         .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin
-        >();
+            AndroidFlutterLocalNotificationsPlugin>();
     await androidImplementation?.requestNotificationsPermission();
   }
 
-  Future<void> setupFlutterNotifications() async {
-    if (_isFlutterLocalNotificationsInitialized) {
-      return;
-    }
+  // ─── Initialisation ───────────────────────────────────────────────────────
 
-    // android initialization
+  Future<void> setupFlutterNotifications() async {
+    if (_isFlutterLocalNotificationsInitialized) return;
+
+    // Standard high-importance channel (used for NONE-mode notifications)
     const channel = AndroidNotificationChannel(
-      "high_importance_channel",
-      "High Importance Notification",
-      description: "This channel is used for important notifications",
+      'high_importance_channel',
+      'High Importance Notification',
+      description: 'Standard developer alert notifications',
       importance: Importance.high,
     );
 
+    // Alarm channel (used for RING / FORCE_RING local notifications if needed)
     const alarmChannel = AndroidNotificationChannel(
-      "alarm_channel",
-      "Alarm Notification",
-      description: "Channel for alarm notifications",
+      'alarm_channel',
+      'Alarm Notification',
+      description: 'Critical alarm notifications',
       importance: Importance.max,
       playSound: true,
     );
 
     final androidPlugin = _localNotifications
         .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin
-        >();
+            AndroidFlutterLocalNotificationsPlugin>();
 
     await androidPlugin?.createNotificationChannel(channel);
     await androidPlugin?.createNotificationChannel(alarmChannel);
 
-    const initializationSettingsAndroid = AndroidInitializationSettings(
-      '@mipmap/ic_launcher',
-    );
+    const initializationSettingsAndroid =
+        AndroidInitializationSettings('@mipmap/ic_launcher');
 
-    // ios setup
     const initializationSettingsIOS = DarwinInitializationSettings();
 
     const initializationSettings = InitializationSettings(
@@ -82,115 +96,121 @@ class NotificationService {
       iOS: initializationSettingsIOS,
     );
 
-    // flutter notification setup
     await _localNotifications.initialize(
       settings: initializationSettings,
       onDidReceiveNotificationResponse: (details) {
-        // Handle notification tapped logic here
+        // TODO: navigate to incident detail screen based on payload
+        debugPrint('Notification tapped: ${details.payload}');
       },
     );
 
     _isFlutterLocalNotificationsInitialized = true;
   }
 
+  // ─── Notification display ─────────────────────────────────────────────────
+
+  /// Shows a flutter_local_notifications notification.
+  /// Used for NONE-mode alerts (no audio) and foreground FCM messages.
   Future<void> showNotification(RemoteMessage message) async {
-    RemoteNotification? notification = message.notification;
-    AndroidNotification? android = message.notification?.android;
+    final notification = message.notification;
+    final android = message.notification?.android;
+    final isAlarm = message.data['action'] == 'RING' ||
+        message.data['action'] == 'FORCE_RING_START';
 
-    bool isAlarm = message.data['action'] == 'play_alarm';
+    if (notification == null && !isAlarm) return;
 
-    if ((notification != null && android != null) || isAlarm) {
-      String title = notification?.title ?? "Alarm Alert";
-      String body = notification?.body ?? "Tap to stop alarm";
+    final title = notification?.title ?? 'Alert';
+    final body = notification?.body ?? message.data['message'] ?? 'Tap to view';
+    final channelId = isAlarm ? 'alarm_channel' : 'high_importance_channel';
+    final channelName =
+        isAlarm ? 'Alarm Notification' : 'High Importance Notification';
 
-      String channelId = isAlarm ? "alarm_channel" : "high_importance_channel";
-      String channelName = isAlarm
-          ? "Alarm Notification"
-          : "High Importance Notification";
-
-      await _localNotifications.show(
-        id: 888,
-        title: title,
-        body: body,
-        notificationDetails: NotificationDetails(
-          android: AndroidNotificationDetails(
-            channelId,
-            channelName,
-            channelDescription: "Important notifications",
-            icon: android?.smallIcon ?? '@mipmap/ic_launcher',
-            priority: Priority.max,
-            importance: Importance.max,
-            fullScreenIntent: true,
-            visibility: NotificationVisibility.public,
-            enableLights: true,
-            enableVibration: true,
-            ongoing: isAlarm,
-            autoCancel: !isAlarm,
-            audioAttributesUsage: isAlarm
-                ? AudioAttributesUsage.alarm
-                : AudioAttributesUsage.notification,
-            category: isAlarm
-                ? AndroidNotificationCategory.alarm
-                : AndroidNotificationCategory.message,
-            timeoutAfter: isAlarm ? 300000 : null,
-          ),
-          iOS: const DarwinNotificationDetails(
-            presentAlert: true,
-            presentBadge: true,
-            presentSound: true,
-            interruptionLevel: InterruptionLevel.critical,
-          ),
+    await _localNotifications.show(
+      id: 888,
+      title: title,
+      body: body,
+      notificationDetails: NotificationDetails(
+        android: AndroidNotificationDetails(
+          channelId,
+          channelName,
+          channelDescription: 'Developer incident alert',
+          icon: android?.smallIcon ?? '@mipmap/ic_launcher',
+          priority: Priority.max,
+          importance: Importance.max,
+          fullScreenIntent: isAlarm,
+          visibility: NotificationVisibility.public,
+          enableLights: true,
+          enableVibration: true,
+          ongoing: isAlarm,
+          autoCancel: !isAlarm,
+          audioAttributesUsage: isAlarm
+              ? AudioAttributesUsage.alarm
+              : AudioAttributesUsage.notification,
+          category: isAlarm
+              ? AndroidNotificationCategory.alarm
+              : AndroidNotificationCategory.message,
         ),
-        payload: message.data.toString(),
-      );
-    }
+        iOS: const DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+          interruptionLevel: InterruptionLevel.critical,
+        ),
+      ),
+      payload: message.data.toString(),
+    );
   }
 
   Future<void> cancelAlarmNotification() async {
-    // await _localNotifications.cancel(888);
+    await _localNotifications.cancel(id: 888);
   }
 
-  Future<void> _handleBackgroundMessage(RemoteMessage message) async {
-    // await showNotification(message); // todo: have to check if this is causing two time showing notification
-    // notificationActionHandler(message);
-  }
+  // ─── Foreground message handler ───────────────────────────────────────────
 
-  void notificationActionHandler(RemoteMessage message) {
-    final data = message.data;
-    final action = data['action'];
-    // data['action'] -> play_alarm, stop_alarm
-    print('Notification action: $action');
-    if (action == 'play_alarm') {
-      // play alarm sound
-      // AlarmService.instance.playAlarm();
-      // showNotification(message);
-      print('Playing alarm sound from notification action');
-    } else if (action == 'stop_alarm') {
-      // stop alarm sound
-      // AlarmService.instance.stopAlarm();
-      cancelAlarmNotification();
-      print('Stopping alarm sound from notification action');
+  /// Called when a FCM message arrives while the app is in the FOREGROUND.
+  /// The native service does NOT fire in foreground, so Flutter handles it here.
+  Future<void> _handleForegroundMessage(RemoteMessage message) async {
+    debugPrint('FCM foreground: action=${message.data["action"]}');
+    final action = message.data['action'];
+
+    switch (action) {
+      case 'RING':
+      case 'FORCE_RING_START':
+        final mode = action == 'RING' ? AlertMode.ring : AlertMode.forceRing;
+        await AlarmAudioPlayer().play(
+          mode: mode,
+          message: message.data['message'] ??
+              message.notification?.body ??
+              'Critical Alert',
+          incidentId: message.data['incident_id'] ?? '',
+        );
+        break;
+
+      case 'FORCE_RING_END':
+      case 'STOP_ALARM':
+        await AlarmAudioPlayer().stop();
+        break;
+
+      case 'NONE':
+      default:
+        // Just show a standard notification
+        await showNotification(message);
+        break;
     }
   }
 
   Future<void> _setupMessageHandlers() async {
-    // foreground message handler
-    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-      print("foreground message data: ${message.data}");
-      // notificationActionHandler(message);
+    // Foreground: Flutter handles alarm triggering
+    FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
 
-      showNotification(message);
+    // Background tap (user taps notification to open app): no alarm restart needed
+    FirebaseMessaging.onMessageOpenedApp.listen((message) {
+      debugPrint('Notification opened app: ${message.data}');
+      // TODO: navigate to the relevant incident screen
     });
-
-    // background & terminated message handler
-    FirebaseMessaging.onMessageOpenedApp.listen(_handleBackgroundMessage);
-
-    // // opened app
-    // final initialMessage = await _messaging.getInitialMessage();
-    // if (initialMessage != null) {
-    //   _handleBackgroundMessage(initialMessage);
-    // }
   }
+
+  // ─── Public API ───────────────────────────────────────────────────────────
 
   static Future<NotificationService> initialize() async {
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
@@ -200,7 +220,11 @@ class NotificationService {
     await service._setupMessageHandlers();
 
     final token = await service._messaging.getToken();
-    print("Firebase Messaging Token: $token");
+    debugPrint('FCM token: $token');
     return service;
+  }
+
+  static Future<String> getDeviceToken() async {
+    return await instance._messaging.getToken() ?? '';
   }
 }

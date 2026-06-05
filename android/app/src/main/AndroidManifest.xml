@@ -1,8 +1,40 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- ─── Permissions ──────────────────────────────────────────────────── -->
+
+    <!-- Foreground service (required to keep alarm playing in background) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
+    <!-- Full-screen intent on lock screen (Android 14+ requires explicit declaration) -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
+    <!-- Post notifications (required Android 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Vibration for RING / FORCE_RING modes -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Keep CPU alive while alarm service is playing -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Let user exempt app from battery optimisation (ask at runtime) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Receive FCM on boot / after update -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Internet for FCM token registration and backend calls -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Bypass DND / notification policy -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+
     <application
         android:label="alert_me_simple"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -12,10 +44,6 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize">
-            <!-- Specifies an Android theme to apply to this Activity as soon as
-                 the Android process has started. This theme is visible to the user
-                 while the Flutter UI initializes. After that, this theme continues
-                 to determine the Window background behind the Flutter UI. -->
             <meta-data
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
@@ -25,17 +53,68 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- Don't delete the meta-data below.
-             This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
+
+        <!-- Flutter embedding version -->
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-    </application>
-    <!-- Required to query activities that can process text, see:
-         https://developer.android.com/training/package-visibility and
-         https://developer.android.com/reference/android/content/Intent#ACTION_PROCESS_TEXT.
 
-         In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
+        <!-- ─── flutter_local_notifications receivers ──────────────────── -->
+
+        <receiver android:exported="false"
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
+        <receiver android:exported="false"
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
+            </intent-filter>
+        </receiver>
+
+        <!-- ─── Services ──────────────────────────────────────────────── -->
+
+        <!--
+            AlarmForegroundService:
+            • foregroundServiceType="mediaPlayback" lets the service survive
+              while audio is playing even when the app is in the background.
+            • stopWithTask="false" means it survives the user swiping the app
+              out of recents (required for FORCE_RING until acknowledged).
+        -->
+        <service
+            android:name=".alarm.AlarmForegroundService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="false"
+            android:stopWithTask="false" />
+
+        <!--
+            MyFirebaseMessagingService:
+            Handles FCM data messages in ALL states (foreground, background, killed).
+            This is what triggers the alarm even when the Flutter Dart VM is not running.
+        -->
+        <service
+            android:name=".MyFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- ─── Receivers ─────────────────────────────────────────────── -->
+
+        <!--
+            AlarmActionReceiver:
+            Receives the "Acknowledge" broadcast from the persistent notification
+            action button and stops the AlarmForegroundService.
+        -->
+        <receiver
+            android:name=".alarm.AlarmActionReceiver"
+            android:exported="false" />
+
+    </application>
+
+    <!-- Required by Flutter engine for ACTION_PROCESS_TEXT (text selection) -->
     <queries>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>

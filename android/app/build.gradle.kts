@@ -50,4 +50,9 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    // Required so MyFirebaseMessagingService can extend FirebaseMessagingService.
+    // The firebase_messaging Flutter plugin only declares it as an implementation dep
+    // in its own module; it is NOT transitively exported to :app.
+    implementation(platform("com.google.firebase:firebase-bom:34.14.0"))
+    implementation("com.google.firebase:firebase-messaging")
 }
