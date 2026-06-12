@@ -1,6 +1,7 @@
 import 'package:alert_me_simple/services/alarm_audio_player.dart';
 import 'package:alert_me_simple/utils/responsive_utils.dart';
 import 'package:flutter/material.dart';
+import 'package:alert_me_simple/screens/fcm.dart';
 
 class AlertScreen extends StatefulWidget {
   const AlertScreen({super.key});
@@ -53,6 +54,18 @@ class _AlertScreenState extends State<AlertScreen> {
         title: const Text('Alert Tester'),
         backgroundColor: cs.surfaceContainerHigh,
         elevation: 0,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.info_outline),
+            tooltip: 'FCM Token',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const DeviceScreen()),
+              );
+            },
+          ),
+        ],
       ),
       body: SafeArea(
         child: Padding(
