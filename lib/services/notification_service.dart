@@ -115,7 +115,7 @@ class NotificationService {
     final notification = message.notification;
     final android = message.notification?.android;
     final isAlarm = message.data['action'] == 'RING' ||
-        message.data['action'] == 'FORCE_RING_START';
+        message.data['action'] == 'FORCE_RING_START' || message.data['action'] == 'RING_STOP';
 
     if (notification == null && !isAlarm) return;
 
@@ -186,7 +186,8 @@ class NotificationService {
         );
         break;
 
-      case 'FORCE_RING_END':
+      case 'RING_STOP':
+      case 'FORCE_RING_STOP':
       case 'STOP_ALARM':
         await AlarmAudioPlayer().stop();
         break;
